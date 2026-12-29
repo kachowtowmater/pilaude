@@ -12,6 +12,8 @@
 
 # Pi
 
+> **Pilaude fork** — a lean fork of Pi focused on prompt quality, skills behavior, and an opt-in subagent tool. Defaults stay Pi's four tools (`read`, `bash`, `edit`, `write`) with no new dependencies. See **[PILAUDE.md](../../PILAUDE.md)** for everything changed, why it was added, measurements, and what is deliberately left out.
+
 Pi is a minimal, extensible agent harness that you can make your own.
 
 Adapt Pi to your workflows, not the other way around. Customize Pi with [extensions](docs/extensions.md), [skills](docs/skills.md), [prompt templates](docs/prompt-templates.md), and [themes](docs/themes.md). Bundle them as [Pi packages](docs/packages.md) and share via npm or git.
