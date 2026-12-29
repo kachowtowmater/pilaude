@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseFrontmatter, stripFrontmatter } from "../src/utils/frontmatter.ts";
+import { parseFrontmatter, stripFrontmatter, stripFrontmatterLenient } from "../src/utils/frontmatter.ts";
 
 describe("parseFrontmatter", () => {
 	it("parses keys, strips quotes, and returns body", () => {
@@ -20,6 +20,24 @@ describe("parseFrontmatter", () => {
 	it("throws on invalid YAML frontmatter", () => {
 		const input = "---\nfoo: [bar\n---\nBody";
 		expect(() => parseFrontmatter<Record<string, string>>(input)).toThrow(/at line 1, column 10/);
+	});
+
+	it("repairs unquoted plain scalars containing colon-space only when opted in", () => {
+		const input = "---\nname: demo\ndescription: Text. Returns: API types.\n---\n\nBody";
+		expect(() => parseFrontmatter<Record<string, string>>(input)).toThrow();
+		const { frontmatter, body } = parseFrontmatter<Record<string, string>>(input, {
+			repairPlainScalars: true,
+		});
+		expect(frontmatter.name).toBe("demo");
+		expect(frontmatter.description).toBe("Text. Returns: API types.");
+		expect(body).toBe("Body");
+	});
+
+	it("still throws on invalid YAML when repair is enabled", () => {
+		const input = "---\nfoo: [bar\n---\nBody";
+		expect(() => parseFrontmatter<Record<string, string>>(input, { repairPlainScalars: true })).toThrow(
+			/at line 1, column 10/,
+		);
 	});
 
 	it("parses | multiline yaml syntax", () => {
@@ -56,5 +74,10 @@ describe("stripFrontmatter", () => {
 	it("returns body when no frontmatter present", () => {
 		const input = "\n  No frontmatter body  \n";
 		expect(stripFrontmatter(input)).toBe("\n  No frontmatter body  \n");
+	});
+
+	it("stripFrontmatterLenient removes repaired frontmatter", () => {
+		const input = "---\nname: demo\ndescription: Text. Returns: API types.\n---\n\nBody\n";
+		expect(stripFrontmatterLenient(input)).toBe("Body");
 	});
 });

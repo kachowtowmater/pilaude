@@ -25,6 +25,7 @@ import {
 	waitForRawStdoutBackpressure,
 	writeRawStdout,
 } from "../../core/output-guard.ts";
+import { isValidSkillCommandName } from "../../core/skills.ts";
 import { killTrackedDetachedChildren } from "../../utils/shell.ts";
 import { writeDiagnosticsToStderr } from "../diagnostics-stderr.ts";
 import { type Theme, theme } from "../interactive/theme/theme.ts";
@@ -707,13 +708,16 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 					});
 				}
 
-				for (const skill of session.resourceLoader.getSkills().skills) {
-					commands.push({
-						name: `skill:${skill.name}`,
-						description: skill.description,
-						source: "skill",
-						sourceInfo: skill.sourceInfo,
-					});
+				if (session.settingsManager.getEnableSkillCommands()) {
+					for (const skill of session.resourceLoader.getSkills().skills) {
+						if (skill.userInvocable === false || !isValidSkillCommandName(skill.name)) continue;
+						commands.push({
+							name: `skill:${skill.name}`,
+							description: skill.description,
+							source: "skill",
+							sourceInfo: skill.sourceInfo,
+						});
+					}
 				}
 
 				return success(id, "get_commands", { commands });

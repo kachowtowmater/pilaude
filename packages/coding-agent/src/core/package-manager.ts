@@ -535,14 +535,14 @@ function findGitRepoRoot(startDir: string): string | null {
 	}
 }
 
-function collectAncestorAgentsSkillDirs(startDir: string): string[] {
+function collectAncestorSkillDirs(startDir: string, dirName: string): string[] {
 	const skillDirs: string[] = [];
 	const resolvedStartDir = resolve(startDir);
 	const gitRepoRoot = findGitRepoRoot(resolvedStartDir);
 
 	let dir = resolvedStartDir;
 	while (true) {
-		skillDirs.push(join(dir, ".agents", "skills"));
+		skillDirs.push(join(dir, dirName, "skills"));
 		if (gitRepoRoot && dir === gitRepoRoot) {
 			break;
 		}
@@ -2698,9 +2698,14 @@ export class DefaultPackageManager implements PackageManager {
 			themes: join(projectBaseDir, "themes"),
 		};
 		const userAgentsSkillsDir = join(getHomeDir(), ".agents", "skills");
+		const userClaudeBaseDir = join(getHomeDir(), ".claude");
+		const userClaudeSkillsDir = join(userClaudeBaseDir, "skills");
 		const projectTrusted = this.settingsManager.isProjectTrusted();
 		const projectAgentsSkillDirs = projectTrusted
-			? collectAncestorAgentsSkillDirs(this.cwd).filter((dir) => !pathsEqual(dir, userAgentsSkillsDir))
+			? collectAncestorSkillDirs(this.cwd, ".agents").filter((dir) => !pathsEqual(dir, userAgentsSkillsDir))
+			: [];
+		const projectClaudeSkillDirs = projectTrusted
+			? collectAncestorSkillDirs(this.cwd, ".claude").filter((dir) => !pathsEqual(dir, userClaudeSkillsDir))
 			: [];
 
 		const addResources = (
@@ -2753,6 +2758,18 @@ export class DefaultPackageManager implements PackageManager {
 			);
 		}
 
+		// Project .claude/skills, lowest precedence (same SKILL.md format as .pi); walks ancestors like .agents.
+		for (const claudeSkillsDir of projectClaudeSkillDirs) {
+			const claudeBaseDir = dirname(claudeSkillsDir);
+			addResources(
+				"skills",
+				collectAutoSkillEntries(claudeSkillsDir, "pi"),
+				{ ...projectMetadata, baseDir: claudeBaseDir },
+				projectOverrides.skills,
+				claudeBaseDir,
+			);
+		}
+
 		if (projectTrusted) {
 			addResources(
 				"prompts",
@@ -2801,6 +2818,17 @@ export class DefaultPackageManager implements PackageManager {
 			userOverrides.skills,
 			userAgentsBaseDir,
 		);
+
+		// User ~/.claude/skills, lowest precedence; opt-in only (off by default).
+		if (process.env.PILAUDE_DISCOVER_USER_CLAUDE_SKILLS === "1") {
+			addResources(
+				"skills",
+				collectAutoSkillEntries(userClaudeSkillsDir, "pi"),
+				{ ...userMetadata, baseDir: userClaudeBaseDir },
+				userOverrides.skills,
+				userClaudeBaseDir,
+			);
+		}
 
 		addResources(
 			"prompts",

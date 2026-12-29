@@ -125,6 +125,11 @@ export class ModelRegistry {
 		return this.runtime.getProvider(provider);
 	}
 
+	/** Whether a child started with `--no-extensions` can resolve this model from built-ins and models.json. */
+	isStaticModel(provider: string, modelId: string): boolean {
+		return this.runtime.isStaticModel(provider, modelId);
+	}
+
 	/** Stream through the configured provider with request-time authentication. */
 	stream<TApi extends Api>(
 		model: Model<TApi>,

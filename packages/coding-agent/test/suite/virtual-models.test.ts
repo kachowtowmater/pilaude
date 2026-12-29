@@ -41,7 +41,7 @@ describe("AgentSession virtual models", () => {
 		const harness = await createHarness({
 			...options,
 			models: [
-				{ id: "small", contextWindow: 1000 },
+				{ id: "small", contextWindow: 2000 },
 				{ id: "large", contextWindow: 50_000, maxTokens: 4000, reasoning: true },
 			],
 			tools: [echoTool],
@@ -53,7 +53,7 @@ describe("AgentSession virtual models", () => {
 						id: "auto",
 						name: "Auto",
 						thinkingLevels: ["low", "high"],
-						contextWindow: 1000,
+						contextWindow: 2000,
 						route(request, ctx) {
 							requests.push(request);
 							return route(request, ctx);

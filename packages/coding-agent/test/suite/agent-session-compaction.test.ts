@@ -489,7 +489,7 @@ describe("AgentSession compaction characterization", () => {
 			const order: string[] = [];
 			const observedSettings: unknown[] = [];
 			const harness = await createHarness({
-				models: [{ id: "faux-1", contextWindow: 2600, maxTokens: 100 }],
+				models: [{ id: "faux-1", contextWindow: 3600, maxTokens: 100 }],
 				settings: {
 					compaction: modelOverride
 						? {
@@ -569,7 +569,7 @@ describe("AgentSession compaction characterization", () => {
 			releaseCompaction = resolve;
 		});
 		const harness = await createHarness({
-			models: [{ id: "faux-1", contextWindow: 2600, maxTokens: 100 }],
+			models: [{ id: "faux-1", contextWindow: 3600, maxTokens: 100 }],
 			settings: { compaction: { enabled: true, reserveTokens: 400, keepRecentTokens: 1750 } },
 			tools: [largeTool],
 			extensionFactories: [
@@ -627,7 +627,7 @@ describe("AgentSession compaction characterization", () => {
 			}),
 		};
 		const harness = await createHarness({
-			models: [{ id: "faux-1", contextWindow: 2600, maxTokens: 100 }],
+			models: [{ id: "faux-1", contextWindow: 3600, maxTokens: 100 }],
 			settings: { compaction: { enabled: true, reserveTokens: 400, keepRecentTokens: 1750 } },
 			tools: [terminatingTool],
 			extensionFactories: [

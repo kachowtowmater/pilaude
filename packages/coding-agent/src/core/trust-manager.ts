@@ -193,6 +193,7 @@ function withTrustFileLock<T>(path: string, fn: () => T): T {
 export function hasTrustRequiringProjectResources(cwd: string): boolean {
 	const homeDir = canonicalizePath(resolvePath(process.env.HOME || homedir()));
 	const userAgentsSkillsDir = join(homeDir, ".agents", "skills");
+	const userClaudeSkillsDir = join(homeDir, ".claude", "skills");
 	let currentDir = canonicalizePath(resolvePath(cwd));
 
 	const configDir = join(currentDir, CONFIG_DIR_NAME);
@@ -200,17 +201,41 @@ export function hasTrustRequiringProjectResources(cwd: string): boolean {
 		return true;
 	}
 
+	// Walk to the git root like the skill loader; directories above it are never loaded.
+	const gitRoot = findGitRepoRoot(currentDir);
 	while (true) {
-		const agentsSkillsDir = join(currentDir, ".agents", "skills");
-		if (!pathsEqual(agentsSkillsDir, userAgentsSkillsDir) && existsSync(agentsSkillsDir)) {
-			return true;
+		for (const [dirName, userSkillsDir] of [
+			[".agents", userAgentsSkillsDir],
+			[".claude", userClaudeSkillsDir],
+		] as const) {
+			const skillsDir = join(currentDir, dirName, "skills");
+			if (!pathsEqual(skillsDir, userSkillsDir) && existsSync(skillsDir)) {
+				return true;
+			}
 		}
 
+		if (gitRoot && currentDir === gitRoot) {
+			return false;
+		}
 		const parentDir = dirname(currentDir);
 		if (parentDir === currentDir) {
 			return false;
 		}
 		currentDir = parentDir;
+	}
+}
+
+function findGitRepoRoot(startDir: string): string | null {
+	let dir = startDir;
+	while (true) {
+		if (existsSync(join(dir, ".git"))) {
+			return dir;
+		}
+		const parent = dirname(dir);
+		if (parent === dir) {
+			return null;
+		}
+		dir = parent;
 	}
 }
 

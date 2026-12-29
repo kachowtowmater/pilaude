@@ -2,7 +2,16 @@ import { homedir } from "os";
 import { join, resolve } from "path";
 import { describe, expect, it } from "vitest";
 import type { ResourceDiagnostic } from "../src/core/diagnostics.ts";
-import { formatSkillsForPrompt, loadSkills, loadSkillsFromDir, type Skill } from "../src/core/skills.ts";
+import {
+	formatSkillsForPrompt,
+	formatSkillsList,
+	isValidSkillCommandName,
+	loadSkills,
+	loadSkillsFromDir,
+	MAX_LISTING_TOTAL_LENGTH,
+	type Skill,
+} from "../src/core/skills.ts";
+import { BUILTIN_SLASH_COMMANDS } from "../src/core/slash-commands.ts";
 import { createSyntheticSourceInfo } from "../src/core/source-info.ts";
 
 const fixturesDir = resolve(__dirname, "fixtures/skills");
@@ -14,6 +23,7 @@ function createTestSkill(options: {
 	filePath: string;
 	baseDir: string;
 	disableModelInvocation?: boolean;
+	userInvocable?: boolean;
 	source?: string;
 }): Skill {
 	return {
@@ -23,6 +33,7 @@ function createTestSkill(options: {
 		baseDir: options.baseDir,
 		sourceInfo: createSyntheticSourceInfo(options.filePath, { source: options.source ?? "test" }),
 		disableModelInvocation: options.disableModelInvocation ?? false,
+		userInvocable: options.userInvocable ?? true,
 	};
 }
 
@@ -138,6 +149,17 @@ describe("skills", () => {
 			expect(diagnostics.some((d: ResourceDiagnostic) => d.message.includes("at line"))).toBe(true);
 		});
 
+		it("should repair unquoted colon-space scalar descriptions", () => {
+			const { skills, diagnostics } = loadSkillsFromDir({
+				dir: join(fixturesDir, "plain-scalar-colon"),
+				source: "test",
+			});
+
+			expect(skills).toHaveLength(1);
+			expect(skills[0].description).toBe("Text. Returns: API types for integration work.");
+			expect(diagnostics).toHaveLength(0);
+		});
+
 		it("should preserve multiline descriptions from YAML", () => {
 			const { skills, diagnostics } = loadSkillsFromDir({
 				dir: join(fixturesDir, "multiline-description"),
@@ -219,6 +241,27 @@ describe("skills", () => {
 			expect(skills).toHaveLength(1);
 			expect(skills[0].disableModelInvocation).toBe(false);
 		});
+
+		it("should parse user-invocable frontmatter field", () => {
+			const { skills, diagnostics } = loadSkillsFromDir({
+				dir: join(fixturesDir, "user-invocable-false"),
+				source: "test",
+			});
+
+			expect(skills).toHaveLength(1);
+			expect(skills[0].userInvocable).toBe(false);
+			expect(diagnostics).toHaveLength(0);
+		});
+
+		it("should default userInvocable to true when not specified", () => {
+			const { skills } = loadSkillsFromDir({
+				dir: join(fixturesDir, "valid-skill"),
+				source: "test",
+			});
+
+			expect(skills).toHaveLength(1);
+			expect(skills[0].userInvocable).toBe(true);
+		});
 	});
 
 	describe("formatSkillsForPrompt", () => {
@@ -262,7 +305,162 @@ describe("skills", () => {
 			const introText = result.substring(0, xmlStart);
 
 			expect(introText).toContain("The following skills provide specialized instructions");
-			expect(introText).toContain("Use the read tool to load a skill's file");
+			expect(introText).toContain(
+				"When a task matches a skill's description, use the read tool to read its SKILL.md before acting on the task, then follow its instructions. Do not mention a skill without loading it.",
+			);
+			expect(introText).not.toContain("Use the read tool to load a skill's file");
+		});
+
+		it("should collapse whitespace and cap descriptions in the listing", () => {
+			const skills: Skill[] = [
+				createTestSkill({
+					name: "short",
+					description: "Line one\n  line two\tthree",
+					filePath: "/path/short/SKILL.md",
+					baseDir: "/path/short",
+				}),
+				createTestSkill({
+					name: "long",
+					description: `First line\n  second\tline ${"x".repeat(300)}`,
+					filePath: "/path/long/SKILL.md",
+					baseDir: "/path/long",
+				}),
+			];
+
+			const result = formatSkillsForPrompt(skills);
+
+			expect(result).toContain("<description>Line one line two three</description>");
+			const longDescription = result.match(/<name>long<\/name>\s*<description>([\s\S]*?)<\/description>/)?.[1] ?? "";
+			expect(longDescription.length).toBe(250);
+			expect(longDescription.endsWith("…")).toBe(true);
+			expect(longDescription.startsWith("First line second line")).toBe(true);
+			expect(longDescription).not.toContain("\n");
+		});
+
+		it("should keep descriptions for small skill sets within the budget", () => {
+			const one = formatSkillsForPrompt([
+				createTestSkill({
+					name: "only",
+					description: "Only skill.",
+					filePath: "/path/only/SKILL.md",
+					baseDir: "/path/only",
+				}),
+			]);
+			expect(one.length).toBeLessThanOrEqual(MAX_LISTING_TOTAL_LENGTH);
+			expect(one).toContain("<description>Only skill.</description>");
+			expect((one.match(/<skill>/g) || []).length).toBe(1);
+
+			const twenty: Skill[] = Array.from({ length: 20 }, (_, index) =>
+				createTestSkill({
+					name: `skill-${index}`,
+					description: `Skill number ${index}.`,
+					filePath: `/path/${index}/SKILL.md`,
+					baseDir: `/path/${index}`,
+				}),
+			);
+			const twentyResult = formatSkillsForPrompt(twenty);
+			expect(twentyResult.length).toBeLessThanOrEqual(MAX_LISTING_TOTAL_LENGTH);
+			expect((twentyResult.match(/<description>/g) || []).length).toBe(20);
+			expect((twentyResult.match(/<skill>/g) || []).length).toBe(20);
+			expect(twentyResult).not.toContain("omitted");
+		});
+
+		it("should progressively compact and omit skills at the hard budget", () => {
+			const skills: Skill[] = Array.from({ length: 60 }, (_, index) =>
+				createTestSkill({
+					name: `skill-${index}`,
+					description: `Skill ${index} ${"y".repeat(300)}`,
+					filePath: `/path/${index}/SKILL.md`,
+					baseDir: `/path/${index}`,
+				}),
+			);
+
+			const result = formatSkillsForPrompt(skills);
+
+			expect(result.length).toBeLessThanOrEqual(MAX_LISTING_TOTAL_LENGTH);
+			expect(result).toContain("<available_skills>");
+			expect(result).toContain("</available_skills>");
+			const renderedNames = [...result.matchAll(/<name>([^<]+)<\/name>/g)].map((match) => match[1]);
+			const omittedMatch = result.match(/<!-- (\d+) more skills omitted; ask the user to list with \/skills -->/);
+			expect(omittedMatch).not.toBeNull();
+			const omittedCount = Number(omittedMatch?.[1]);
+			expect(renderedNames.length + omittedCount).toBe(60);
+			expect(omittedCount).toBeGreaterThan(0);
+			expect(renderedNames.length).toBeGreaterThan(0);
+			const descriptionCount = (result.match(/<description>/g) || []).length;
+			expect(descriptionCount).toBeGreaterThan(0);
+			expect(descriptionCount).toBeLessThan(renderedNames.length);
+			for (const name of renderedNames) {
+				const index = Number(name.replace("skill-", ""));
+				expect(result).toContain(`<location>/path/${index}/SKILL.md</location>`);
+			}
+			expect((result.match(/<skill>/g) || []).length).toBe((result.match(/<\/skill>/g) || []).length);
+		});
+
+		it("should hard-cap a 183-skill corpus and report the omitted remainder", () => {
+			const skills: Skill[] = Array.from({ length: 183 }, (_, index) =>
+				createTestSkill({
+					name: `corpus-skill-${index}`,
+					description: `Corpus skill ${index} ${"z".repeat(200)}`,
+					filePath: `/home/user/.claude/skills/corpus-skill-${index}/SKILL.md`,
+					baseDir: `/home/user/.claude/skills/corpus-skill-${index}`,
+				}),
+			);
+
+			const result = formatSkillsForPrompt(skills);
+
+			expect(result.length).toBeLessThanOrEqual(MAX_LISTING_TOTAL_LENGTH);
+			const renderedCount = (result.match(/<skill>/g) || []).length;
+			const omittedMatch = result.match(/<!-- (\d+) more skills omitted; ask the user to list with \/skills -->/);
+			expect(omittedMatch).not.toBeNull();
+			expect(renderedCount + Number(omittedMatch?.[1])).toBe(183);
+			expect(renderedCount).toBeGreaterThan(0);
+			expect((result.match(/<\/skill>/g) || []).length).toBe(renderedCount);
+			expect(result.indexOf("</available_skills>")).toBeGreaterThan(result.indexOf("<available_skills>"));
+		});
+
+		it("should omit a single oversized entry rather than exceed the budget", () => {
+			const result = formatSkillsForPrompt([
+				createTestSkill({
+					name: "huge",
+					description: "Huge path.",
+					filePath: `/${"x".repeat(MAX_LISTING_TOTAL_LENGTH)}/SKILL.md`,
+					baseDir: "/huge",
+				}),
+			]);
+
+			expect(result.length).toBeLessThanOrEqual(MAX_LISTING_TOTAL_LENGTH);
+			expect(result).not.toContain("<name>huge</name>");
+			expect(result).toContain("<!-- 1 more skill omitted; ask the user to list with /skills -->");
+			expect(result).toContain("</available_skills>");
+		});
+
+		it("should render the /skills list with flags and truncated descriptions", () => {
+			const skills: Skill[] = [
+				createTestSkill({
+					name: "visible",
+					description: "Visible skill\nwith whitespace",
+					filePath: "/path/visible/SKILL.md",
+					baseDir: "/path/visible",
+				}),
+				createTestSkill({
+					name: "hidden",
+					description: `Hidden skill ${"z".repeat(300)}`,
+					filePath: "/path/hidden/SKILL.md",
+					baseDir: "/path/hidden",
+					disableModelInvocation: true,
+					userInvocable: false,
+				}),
+			];
+
+			const lines = formatSkillsList(skills, (skill) => (skill.name === "visible" ? "u" : "p")).split("\n");
+
+			expect(lines[0]).toBe("- **visible** [u]: Visible skill with whitespace");
+			expect(lines[1]).toMatch(/^- \*\*hidden\*\* \[p\] \(model-off, user-off\): Hidden skill z+…$/);
+		});
+
+		it("should expose /skills in the builtin slash command list", () => {
+			expect(BUILTIN_SLASH_COMMANDS.some((command) => command.name === "skills")).toBe(true);
 		});
 
 		it("should escape XML special characters", () => {
@@ -342,6 +540,17 @@ describe("skills", () => {
 
 			const result = formatSkillsForPrompt(skills);
 			expect(result).toBe("");
+		});
+	});
+
+	describe("isValidSkillCommandName", () => {
+		it("accepts command-safe names and rejects whitespace", () => {
+			expect(isValidSkillCommandName("pdf-tools")).toBe(true);
+			expect(isValidSkillCommandName("Skill_2")).toBe(true);
+			expect(isValidSkillCommandName("Prompt Engineering Techniques (2026)")).toBe(false);
+			expect(isValidSkillCommandName("two\twords")).toBe(false);
+			expect(isValidSkillCommandName("two\nwords")).toBe(false);
+			expect(isValidSkillCommandName("")).toBe(false);
 		});
 	});
 

@@ -65,6 +65,58 @@ describe("ProjectTrustStore", () => {
 		}
 	});
 
+	it("detects project .claude/skills for trust, including ancestors, but ignores the user dir", () => {
+		const originalHome = process.env.HOME;
+		process.env.HOME = tempDir;
+		try {
+			mkdirSync(join(tempDir, ".claude", "skills"), { recursive: true });
+			expect(hasTrustRequiringProjectResources(cwd)).toBe(false);
+			expect(hasTrustRequiringProjectResources(tempDir)).toBe(false);
+
+			mkdirSync(join(cwd, ".claude", "skills"), { recursive: true });
+			expect(hasTrustRequiringProjectResources(cwd)).toBe(true);
+			rmSync(join(cwd, ".claude"), { recursive: true, force: true });
+
+			const repoDir = join(tempDir, "repo");
+			const nestedDir = join(repoDir, "packages", "feature");
+			mkdirSync(nestedDir, { recursive: true });
+			mkdirSync(join(repoDir, ".claude", "skills"), { recursive: true });
+			expect(hasTrustRequiringProjectResources(nestedDir)).toBe(true);
+		} finally {
+			if (originalHome === undefined) {
+				delete process.env.HOME;
+			} else {
+				process.env.HOME = originalHome;
+			}
+		}
+	});
+
+	it("stops the skill ancestor walk at the git repo root", () => {
+		const originalHome = process.env.HOME;
+		process.env.HOME = join(tempDir, "home");
+		try {
+			const workspaceDir = join(tempDir, "workspace");
+			const repoDir = join(workspaceDir, "repo");
+			const nestedDir = join(repoDir, "packages", "feature");
+			mkdirSync(nestedDir, { recursive: true });
+			mkdirSync(join(repoDir, ".git"), { recursive: true });
+			mkdirSync(join(workspaceDir, ".claude", "skills"), { recursive: true });
+			mkdirSync(join(workspaceDir, ".agents", "skills"), { recursive: true });
+
+			// Skill dirs above the git root are never loaded, so they must not trigger trust.
+			expect(hasTrustRequiringProjectResources(nestedDir)).toBe(false);
+
+			mkdirSync(join(repoDir, ".claude", "skills"), { recursive: true });
+			expect(hasTrustRequiringProjectResources(nestedDir)).toBe(true);
+		} finally {
+			if (originalHome === undefined) {
+				delete process.env.HOME;
+			} else {
+				process.env.HOME = originalHome;
+			}
+		}
+	});
+
 	// Regression test for https://github.com/earendil-works/pi/issues/10488
 	it("ignores the user .agents/skills dir when HOME differs only by case on Windows", () => {
 		const originalHome = process.env.HOME;

@@ -11,7 +11,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DefaultPackageManager, type ProgressEvent, type ResolvedResource } from "../src/core/package-manager.ts";
@@ -390,6 +390,119 @@ Content`,
 					process.env.HOME = previousHome;
 				}
 			}
+		});
+
+		it("should only discover user ~/.claude skills with PILAUDE_DISCOVER_USER_CLAUDE_SKILLS=1", async () => {
+			const previousHome = process.env.HOME;
+			const previousFlag = process.env.PILAUDE_DISCOVER_USER_CLAUDE_SKILLS;
+			const homeDir = join(tempDir, "home");
+			mkdirSync(homeDir, { recursive: true });
+			process.env.HOME = homeDir;
+			delete process.env.PILAUDE_DISCOVER_USER_CLAUDE_SKILLS;
+
+			try {
+				const claudeBaseDir = join(homeDir, ".claude");
+				const skillPath = join(claudeBaseDir, "skills", "user-claude", "SKILL.md");
+				mkdirSync(join(claudeBaseDir, "skills", "user-claude"), { recursive: true });
+				writeFileSync(skillPath, "---\nname: user-claude\ndescription: user claude\n---\n");
+
+				const defaultResult = await packageManager.resolve();
+				expect(defaultResult.skills.some((r) => r.path === skillPath)).toBe(false);
+
+				process.env.PILAUDE_DISCOVER_USER_CLAUDE_SKILLS = "0";
+				const disabledResult = await packageManager.resolve();
+				expect(disabledResult.skills.some((r) => r.path === skillPath)).toBe(false);
+
+				process.env.PILAUDE_DISCOVER_USER_CLAUDE_SKILLS = "1";
+				const optInResult = await packageManager.resolve();
+				const skill = optInResult.skills.find((r) => r.path === skillPath);
+
+				expect(skill?.metadata.source).toBe("auto");
+				expect(skill?.metadata.scope).toBe("user");
+				expect(skill?.metadata.baseDir).toBe(claudeBaseDir);
+			} finally {
+				if (previousHome === undefined) {
+					delete process.env.HOME;
+				} else {
+					process.env.HOME = previousHome;
+				}
+				if (previousFlag === undefined) {
+					delete process.env.PILAUDE_DISCOVER_USER_CLAUDE_SKILLS;
+				} else {
+					process.env.PILAUDE_DISCOVER_USER_CLAUDE_SKILLS = previousFlag;
+				}
+			}
+		});
+
+		it("should discover project .claude skills only when the project is trusted", async () => {
+			const claudeBaseDir = join(tempDir, ".claude");
+			const skillPath = join(claudeBaseDir, "skills", "project-claude", "SKILL.md");
+			mkdirSync(join(claudeBaseDir, "skills", "project-claude"), { recursive: true });
+			writeFileSync(skillPath, "---\nname: project-claude\ndescription: project claude\n---\n");
+
+			const trustedResult = await packageManager.resolve();
+			const skill = trustedResult.skills.find((r) => r.path === skillPath);
+
+			expect(skill?.metadata.source).toBe("auto");
+			expect(skill?.metadata.scope).toBe("project");
+			expect(skill?.metadata.baseDir).toBe(claudeBaseDir);
+
+			settingsManager.setProjectTrusted(false);
+			const untrustedResult = await packageManager.resolve();
+			expect(untrustedResult.skills.some((r) => r.path === skillPath)).toBe(false);
+		});
+
+		it("should discover project .claude skills from cwd ancestors up to the git root", async () => {
+			const repoRoot = join(tempDir, "repo");
+			const nestedCwd = join(repoRoot, "packages", "feature");
+			mkdirSync(nestedCwd, { recursive: true });
+			mkdirSync(join(repoRoot, ".git"), { recursive: true });
+
+			const repoClaudeBaseDir = join(repoRoot, ".claude");
+			const repoSkill = join(repoClaudeBaseDir, "skills", "repo", "SKILL.md");
+			mkdirSync(join(repoClaudeBaseDir, "skills", "repo"), { recursive: true });
+			writeFileSync(repoSkill, "---\nname: repo\ndescription: repo\n---\n");
+
+			const packageClaudeBaseDir = join(repoRoot, "packages", ".claude");
+			const packageSkill = join(packageClaudeBaseDir, "skills", "package", "SKILL.md");
+			mkdirSync(join(packageClaudeBaseDir, "skills", "package"), { recursive: true });
+			writeFileSync(packageSkill, "---\nname: package\ndescription: package\n---\n");
+
+			const pm = new DefaultPackageManager({
+				cwd: nestedCwd,
+				agentDir,
+				settingsManager,
+			});
+			const result = await pm.resolve();
+			const resolvedRepoSkill = result.skills.find((r) => r.path === repoSkill);
+			const resolvedPackageSkill = result.skills.find((r) => r.path === packageSkill);
+
+			expect(resolvedPackageSkill?.metadata.scope).toBe("project");
+			expect(resolvedPackageSkill?.metadata.baseDir).toBe(packageClaudeBaseDir);
+			expect(resolvedRepoSkill?.metadata.scope).toBe("project");
+			expect(resolvedRepoSkill?.metadata.baseDir).toBe(repoClaudeBaseDir);
+		});
+
+		it("should keep project .pi skills ahead of .agents and .claude skills", async () => {
+			const piSkill = join(tempDir, ".pi", "skills", "shared", "SKILL.md");
+			const agentsSkill = join(tempDir, ".agents", "skills", "shared", "SKILL.md");
+			const claudeSkill = join(tempDir, ".claude", "skills", "shared", "SKILL.md");
+			for (const skillPath of [piSkill, agentsSkill, claudeSkill]) {
+				mkdirSync(dirname(skillPath), { recursive: true });
+				writeFileSync(skillPath, "---\nname: shared\ndescription: shared\n---\n");
+			}
+
+			const pm = new DefaultPackageManager({
+				cwd: tempDir,
+				agentDir,
+				settingsManager,
+			});
+			const result = await pm.resolve();
+			const paths = result.skills.map((r) => r.path);
+
+			expect(paths.indexOf(piSkill)).toBeGreaterThanOrEqual(0);
+			expect(paths.indexOf(piSkill)).toBeLessThan(paths.indexOf(agentsSkill));
+			expect(paths.indexOf(agentsSkill)).toBeLessThan(paths.indexOf(claudeSkill));
 		});
 
 		it("should use each project .agents dir as baseDir for project .agents skills", async () => {

@@ -13,6 +13,17 @@ const MAX_NAME_LENGTH = 64;
 /** Max description length per spec */
 const MAX_DESCRIPTION_LENGTH = 1024;
 
+/** Per-entry listing cap; SKILL.md keeps the full text. */
+const MAX_LISTING_DESCRIPTION_LENGTH = 250;
+/**
+ * Hard cap for the entire rendered skills block (intro, wrapper, entries, omission note).
+ * Large corpora pay this once per session and once per spawned child; 4,000 chars (~1k tokens)
+ * keeps the default prompt near 10k chars in the worst case while still fitting descriptions
+ * for typical single-digit skill sets.
+ */
+export const MAX_LISTING_TOTAL_LENGTH = 4_000;
+const MAX_SKILL_LIST_DESCRIPTION_LENGTH = 160;
+
 const IGNORE_FILE_NAMES = [".gitignore", ".ignore", ".fdignore"];
 
 type IgnoreMatcher = ReturnType<typeof ignore>;
@@ -68,6 +79,7 @@ export interface SkillFrontmatter {
 	name?: string;
 	description?: string;
 	"disable-model-invocation"?: boolean;
+	"user-invocable"?: boolean;
 	[key: string]: unknown;
 }
 
@@ -78,6 +90,7 @@ export interface Skill {
 	baseDir: string;
 	sourceInfo: SourceInfo;
 	disableModelInvocation: boolean;
+	userInvocable: boolean;
 }
 
 export interface LoadSkillsResult {
@@ -292,7 +305,7 @@ function loadSkillFromFile(
 
 	let frontmatter: SkillFrontmatter;
 	try {
-		({ frontmatter } = parseFrontmatter<SkillFrontmatter>(rawContent));
+		({ frontmatter } = parseFrontmatter<SkillFrontmatter>(rawContent, { repairPlainScalars: true }));
 	} catch (error) {
 		if (isDeclaredSkill) {
 			const message = error instanceof Error ? error.message : "failed to parse skill file";
@@ -339,6 +352,7 @@ function loadSkillFromFile(
 			baseDir: skillDir,
 			sourceInfo: createSkillSourceInfo(filePath, skillDir, source),
 			disableModelInvocation: frontmatter["disable-model-invocation"] === true,
+			userInvocable: frontmatter["user-invocable"] !== false,
 		},
 		diagnostics,
 	};
@@ -368,29 +382,131 @@ export function formatSkillsForPrompt(skills: Skill[], fileReadTool: "read" | "b
 		return "";
 	}
 
-	const lines = [
+	const introLines = [
 		"\n\nThe following skills provide specialized instructions for specific tasks.",
 		fileReadTool === "read"
-			? "Use the read tool to load a skill's file when the task matches its description."
+			? "When a task matches a skill's description, use the read tool to read its SKILL.md before acting on the task, then follow its instructions. Do not mention a skill without loading it."
 			: fileReadTool === "bash"
-				? "Use bash to load a skill's file when the task matches its description."
-				: "Load a skill's file when the task matches its description.",
+				? "When a task matches a skill's description, use bash to read its SKILL.md before acting on the task, then follow its instructions. Do not mention a skill without loading it."
+				: "When a task matches a skill's description, read its SKILL.md before acting on the task, then follow its instructions. Do not mention a skill without loading it.",
 		"Resolve relative paths against the skill's directory (parent of SKILL.md). Use absolute paths in tool calls.",
-		"",
-		"<available_skills>",
 	];
+	const footer = "</available_skills>";
+	const openLines = [...introLines, "", "<available_skills>"];
+	const baseLength = openLines.join("\n").length + 1 + footer.length;
+	const blockCost = (block: string) => 1 + block.length; // newline separator + entry block
 
-	for (const skill of visibleSkills) {
-		lines.push("  <skill>");
-		lines.push(`    <name>${escapeXml(skill.name)}</name>`);
-		lines.push(`    <description>${escapeXml(skill.description)}</description>`);
-		lines.push(`    <location>${escapeXml(skill.filePath)}</location>`);
-		lines.push("  </skill>");
+	const fullBlocks = visibleSkills.map((skill) => renderSkillEntry(skill, true));
+	const compactBlocks = visibleSkills.map((skill) => renderSkillEntry(skill, false));
+	const fullCost = fullBlocks.reduce((sum, block) => sum + blockCost(block), 0);
+	if (baseLength + fullCost <= MAX_LISTING_TOTAL_LENGTH) {
+		return [...openLines, ...fullBlocks, footer].join("\n");
 	}
 
-	lines.push("</available_skills>");
+	const compactCosts = compactBlocks.map(blockCost);
+	const totalCompactCost = compactCosts.reduce((sum, cost) => sum + cost, 0);
+	const blocks: string[] = [];
+	let used = baseLength;
 
+	if (baseLength + totalCompactCost <= MAX_LISTING_TOTAL_LENGTH) {
+		// Everything fits compact: keep descriptions on leading entries while leaving room for the rest.
+		let compactAfter = totalCompactCost;
+		let descriptionsAllowed = true;
+		for (let i = 0; i < visibleSkills.length; i++) {
+			compactAfter -= compactCosts[i];
+			const fullLength = blockCost(fullBlocks[i]);
+			if (descriptionsAllowed && used + fullLength + compactAfter <= MAX_LISTING_TOTAL_LENGTH) {
+				blocks.push(fullBlocks[i]);
+				used += fullLength;
+			} else {
+				descriptionsAllowed = false;
+				blocks.push(compactBlocks[i]);
+				used += compactCosts[i];
+			}
+		}
+		return [...openLines, ...blocks, footer].join("\n");
+	}
+
+	// Progressive fallback: descriptions, then names+locations, then an omission comment. Never unbounded.
+	const maxNote = omittedSkillsNote(visibleSkills.length);
+	const limit = MAX_LISTING_TOTAL_LENGTH - baseLength - blockCost(maxNote);
+	let descriptionsAllowed = true;
+	let omittedIndex = visibleSkills.length;
+	for (let i = 0; i < visibleSkills.length; i++) {
+		if (descriptionsAllowed) {
+			const full = fullBlocks[i];
+			const fullLength = blockCost(full);
+			if (used + fullLength <= limit) {
+				blocks.push(full);
+				used += fullLength;
+				continue;
+			}
+			descriptionsAllowed = false;
+		}
+		const compact = compactBlocks[i];
+		const compactLength = blockCost(compact);
+		if (used + compactLength > limit) {
+			omittedIndex = i;
+			break;
+		}
+		blocks.push(compact);
+		used += compactLength;
+	}
+
+	const omitted = visibleSkills.length - omittedIndex;
+	const note = omittedSkillsNote(omitted);
+	return [...openLines, ...blocks, ...(omitted > 0 ? [note] : []), footer].join("\n");
+}
+
+function omittedSkillsNote(count: number): string {
+	return `<!-- ${count} more skill${count === 1 ? "" : "s"} omitted; ask the user to list with /skills -->`;
+}
+
+function listingDescription(description: string): string {
+	const oneLine = description.replace(/\s+/g, " ").trim();
+	if (oneLine.length <= MAX_LISTING_DESCRIPTION_LENGTH) return oneLine;
+	return `${oneLine.slice(0, MAX_LISTING_DESCRIPTION_LENGTH - 1)}…`;
+}
+
+function renderSkillEntry(skill: Skill, includeDescriptions: boolean): string {
+	const lines = ["  <skill>", `    <name>${escapeXml(skill.name)}</name>`];
+	if (includeDescriptions) {
+		lines.push(`    <description>${escapeXml(listingDescription(skill.description))}</description>`);
+	}
+	lines.push(`    <location>${escapeXml(skill.filePath)}</location>`, "  </skill>");
 	return lines.join("\n");
+}
+
+/**
+ * `/skill:` parsing splits on the first whitespace, so names containing whitespace can never be invoked.
+ * They stay in `/skills` and the model listing but are filtered from command discovery/autocomplete.
+ */
+export function isValidSkillCommandName(name: string): boolean {
+	return name.length > 0 && !/\s/.test(name);
+}
+
+/**
+ * Render loaded skills as a compact list for the interactive /skills command.
+ * `tagFor` supplies the source tag shown next to each name.
+ */
+export function formatSkillsList(skills: Skill[], tagFor?: (skill: Skill) => string | undefined): string {
+	return skills
+		.map((skill) => {
+			const tag = tagFor?.(skill);
+			const flags = [
+				skill.disableModelInvocation ? "model-off" : "",
+				skill.userInvocable === false ? "user-off" : "",
+			]
+				.filter(Boolean)
+				.join(", ");
+			const oneLine = skill.description.replace(/\s+/g, " ").trim();
+			const description =
+				oneLine.length > MAX_SKILL_LIST_DESCRIPTION_LENGTH
+					? `${oneLine.slice(0, MAX_SKILL_LIST_DESCRIPTION_LENGTH - 1)}…`
+					: oneLine;
+			return `- **${skill.name}**${tag ? ` [${tag}]` : ""}${flags ? ` (${flags})` : ""}: ${description}`;
+		})
+		.join("\n");
 }
 
 function escapeXml(str: string): string {

@@ -219,6 +219,7 @@ describe("AgentSession prompt characterization", () => {
 						description: "Test skill",
 						filePath: skillPath,
 						disableModelInvocation: false,
+						userInvocable: true,
 						baseDir: tempDir,
 						sourceInfo: createSyntheticSourceInfo(skillPath, {
 							source: "local",
@@ -248,6 +249,102 @@ describe("AgentSession prompt characterization", () => {
 		expect(expandedPrompt).toContain('<skill name="test" location="');
 		expect(expandedPrompt).toContain("Use the skill body.");
 		expect(expandedPrompt).toContain("explain this");
+	});
+
+	it("expands skill commands with unquoted colon-space frontmatter", async () => {
+		const tempDir = join(tmpdir(), `pi-skill-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+		mkdirSync(tempDir, { recursive: true });
+		tempDirs.push(tempDir);
+		const skillPath = join(tempDir, "SKILL.md");
+		writeFileSync(
+			skillPath,
+			"---\nname: colon\ndescription: Text. Returns: API types.\n---\n\n# Colon Skill\n\nUse the colon skill body.",
+		);
+
+		const resourceLoader = {
+			...createTestResourceLoader(),
+			getSkills: () => ({
+				skills: [
+					{
+						name: "colon",
+						description: "Text. Returns: API types.",
+						filePath: skillPath,
+						disableModelInvocation: false,
+						userInvocable: true,
+						baseDir: tempDir,
+						sourceInfo: createSyntheticSourceInfo(skillPath, {
+							source: "local",
+							scope: "project",
+							origin: "top-level",
+							baseDir: tempDir,
+						}),
+					},
+				],
+				diagnostics: [],
+			}),
+		};
+		const harness = await createHarness({ resourceLoader });
+		harnesses.push(harness);
+		let expandedPrompt = "";
+
+		harness.setResponses([
+			(context) => {
+				const user = context.messages.find((message) => message.role === "user");
+				expandedPrompt = user ? getMessageText(user) : "";
+				return fauxAssistantMessage("ok");
+			},
+		]);
+
+		await harness.session.prompt("/skill:colon");
+
+		expect(expandedPrompt).toContain("Use the colon skill body.");
+		expect(expandedPrompt).not.toContain("description:");
+	});
+
+	it("does not expand user-invocable false skill commands", async () => {
+		const tempDir = join(tmpdir(), `pi-skill-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+		mkdirSync(tempDir, { recursive: true });
+		tempDirs.push(tempDir);
+		const skillPath = join(tempDir, "SKILL.md");
+		writeFileSync(skillPath, "---\nname: model-only\ndescription: Model only.\n---\n\nModel only body.");
+
+		const resourceLoader = {
+			...createTestResourceLoader(),
+			getSkills: () => ({
+				skills: [
+					{
+						name: "model-only",
+						description: "Model only.",
+						filePath: skillPath,
+						disableModelInvocation: false,
+						userInvocable: false,
+						baseDir: tempDir,
+						sourceInfo: createSyntheticSourceInfo(skillPath, {
+							source: "local",
+							scope: "project",
+							origin: "top-level",
+							baseDir: tempDir,
+						}),
+					},
+				],
+				diagnostics: [],
+			}),
+		};
+		const harness = await createHarness({ resourceLoader });
+		harnesses.push(harness);
+		let expandedPrompt = "";
+
+		harness.setResponses([
+			(context) => {
+				const user = context.messages.find((message) => message.role === "user");
+				expandedPrompt = user ? getMessageText(user) : "";
+				return fauxAssistantMessage("ok");
+			},
+		]);
+
+		await harness.session.prompt("/skill:model-only answer");
+
+		expect(expandedPrompt).toBe("/skill:model-only answer");
 	});
 
 	it("expands prompt templates before sending the prompt", async () => {

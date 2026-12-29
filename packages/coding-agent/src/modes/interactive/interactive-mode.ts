@@ -130,6 +130,7 @@ import {
 	type UsageEntry,
 } from "../../core/session-manager.ts";
 import type { FullscreenExitOutput, TuiMode } from "../../core/settings-manager.ts";
+import { formatSkillsList, isValidSkillCommandName } from "../../core/skills.ts";
 import { BUILTIN_SLASH_COMMANDS } from "../../core/slash-commands.ts";
 import { getSourcePackageKey, type SourceInfo } from "../../core/source-info.ts";
 import { withBuiltInRenderers } from "../../core/tools/renderers/index.ts";
@@ -956,6 +957,8 @@ export class InteractiveMode {
 		const skillCommandList: SlashCommand[] = [];
 		if (this.settingsManager.getEnableSkillCommands()) {
 			for (const skill of this.session.resourceLoader.getSkills().skills) {
+				if (skill.userInvocable === false) continue;
+				if (!isValidSkillCommandName(skill.name)) continue;
 				const commandName = `skill:${skill.name}`;
 				this.skillCommands.set(commandName, skill.filePath);
 				skillCommandList.push({
@@ -3512,6 +3515,11 @@ export class InteractiveMode {
 				this.editor.setText("");
 				return;
 			}
+			if (text === "/skills") {
+				this.handleSkillsCommand();
+				this.editor.setText("");
+				return;
+			}
 			if (text === "/changelog") {
 				this.handleChangelogCommand();
 				this.editor.setText("");
@@ -3598,6 +3606,22 @@ export class InteractiveMode {
 				this.editor.setText("");
 				await this.shutdown();
 				return;
+			}
+
+			// Warn before sending an unknown or model-only /skill: command to the model.
+			if (text.startsWith("/skill:")) {
+				const name = text.slice(7).split(/\s/, 1)[0] ?? "";
+				const skill = this.session.resourceLoader.getSkills().skills.find((s) => s.name === name);
+				if (!skill) {
+					this.showWarning(`Unknown skill: ${name || "(none)"}. Run /skills to list loaded skills.`);
+					this.editor.setText("");
+					return;
+				}
+				if (skill.userInvocable === false) {
+					this.showWarning(`Skill "${skill.name}" can only be invoked by the model.`);
+					this.editor.setText("");
+					return;
+				}
 			}
 
 			// Handle bash command (! for normal, !! for excluded from context)
@@ -7230,6 +7254,27 @@ export class InteractiveMode {
 	 */
 	private getEditorKeyDisplay(action: Keybinding): string {
 		return keyDisplayText(action);
+	}
+
+	private handleSkillsCommand(): void {
+		const skills = this.session.resourceLoader.getSkills().skills;
+		const hasWhitespaceNamed = skills.some((skill) => !isValidSkillCommandName(skill.name));
+		const footer = hasWhitespaceNamed
+			? "Invoke with `/skill:<name> <args>`. Skills whose names contain spaces are model-listed only and cannot be invoked with `/skill:`."
+			: "Invoke with `/skill:<name> <args>`.";
+		const body =
+			skills.length === 0
+				? "No skills loaded. Add a `SKILL.md` under `.pi/skills/<name>/`, `.agents/skills/<name>/`, or `.claude/skills/<name>/` (project roots require trust), `~/.pi/agent/skills/<name>/`, or `~/.agents/skills/<name>/`; user `~/.claude/skills/<name>/` requires `PILAUDE_DISCOVER_USER_CLAUDE_SKILLS=1`. Then run `/reload`."
+				: `${formatSkillsList(skills, (skill) => this.getAutocompleteSourceTag(skill.sourceInfo))}\n\n${footer}`;
+		this.chatContainer.addChild(new Spacer(1));
+		this.chatContainer.addChild(new DynamicBorder());
+		this.chatContainer.addChild(
+			new ThemedText(() => theme.bold(theme.fg("accent", `Skills (${skills.length})`)), 1, 0),
+		);
+		this.chatContainer.addChild(new Spacer(1));
+		this.chatContainer.addChild(new Markdown(body, 1, 1, this.getMarkdownThemeWithSettings()));
+		this.chatContainer.addChild(new DynamicBorder());
+		this.ui.requestRender();
 	}
 
 	private handleHotkeysCommand(): void {

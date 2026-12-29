@@ -35,6 +35,7 @@ See [examples/extensions/](../examples/extensions/) for working implementations.
 
 - [Quick Start](#quick-start)
 - [Extension Locations](#extension-locations)
+- [Built-in Agent Tool](#built-in-agent-tool)
 - [Available Imports](#available-imports)
 - [Writing an Extension](#writing-an-extension)
   - [Extension Styles](#extension-styles)
@@ -151,6 +152,18 @@ Additional paths via `settings.json`:
 ```
 
 Settings also accept built-in extensions as `builtin:<name>` entries; see [Settings](settings.md#resources). To share extensions via npm or git as Pi packages, see [packages.md](packages.md).
+
+<a id="built-in-agent-tool"></a>
+
+## Built-in Agent Tool
+
+The built-in `agent` extension registers an inactive `agent` tool for delegating one self-contained task to a fresh-context child process. It is opt-in so the default session keeps pi's four-tool prompt and toolset; `Explore` protects the main context during broad search, `general-purpose` handles self-contained subtasks in parallel, and each child runs isolated with a fixed tool allowlist (`--no-extensions`, `--no-mcp`). Activate it explicitly with `--tools +agent` (or add `agent` to `defaultTools`); until then it adds nothing to the system prompt or active tools. Disable the extension with `-builtin:agent` in the `extensions` setting.
+
+- **Types:** `Explore` (read-only: `read`, `grep`, `find`, `ls`; 20 turns) and `general-purpose` (default: `read`, `bash`, `edit`, `write`, `grep`, `find`, `ls`; 30 turns). Neither allowlist contains `agent`.
+- **Child process:** starts the current CLI with `--mode json -p --no-session --no-extensions --no-mcp --tools <allowlist>`, forwards the parent's trust flag as `--approve` or `--no-approve`, and appends a type-specific addendum through a private temp file with `--append-system-prompt`. The delegated prompt is passed after `--`. Concurrency is capped at four children; abort and turn-limit stops terminate the child's process group (`SIGTERM`, then `SIGKILL` after 5 s).
+- **Model:** a physical parent model is passed as `--model provider/id` and its thinking level as `--thinking`. When the session selects a virtual model, the child uses the last physical assistant model on the session branch (and that response's thinking level); with no physical response yet, `--model` is omitted and the child uses its default model. Because the child runs with `--no-extensions`, the model must resolve from built-in providers or `models.json`; when a model is resolved, one available only through an extension-registered provider fails before spawning with an explanatory error. With no physical model yet, `--model` is omitted and an extension-only default model can fail after spawn.
+- **Results and transcripts:** only the child's final assistant message returns to the parent; earlier tool calls and messages stay out of parent context. Child usage is recorded once as a `subagent` usage entry attributed to the child model. With a persistent session, messages are appended to `<sessionDir>/subagents/agent-<toolCallId>.jsonl` (file mode `0600`, directory mode `0700`); ephemeral `--no-session` runs skip transcripts. Output is truncated to the standard tool limits with the transcript path in the notice when available.
+- **Authority:** a `general-purpose` child has the same file and shell authority as the parent; trust is forwarded, not escalated. Project-local extensions and MCP servers are not loaded in the child; project context files and skills still load according to the forwarded trust flag, and user skills according to the inherited environment (including `PILAUDE_DISCOVER_USER_CLAUDE_SKILLS=1`).
 
 ## Available Imports
 

@@ -15,6 +15,8 @@ import { AuthStorage } from "../src/core/auth-storage.ts";
 import type { LoadExtensionsResult } from "../src/core/extensions/index.ts";
 import { SessionManager } from "../src/core/session-manager.ts";
 import { SettingsManager } from "../src/core/settings-manager.ts";
+import { createSyntheticSourceInfo } from "../src/core/source-info.ts";
+import type { ResourceLoader } from "../src/index.ts";
 import { runRpcMode } from "../src/modes/rpc/rpc-mode.ts";
 import type * as Shell from "../src/utils/shell.ts";
 import { killTrackedDetachedChildren } from "../src/utils/shell.ts";
@@ -94,6 +96,7 @@ async function createRuntimeHost(options: {
 	responseDelayMs: number;
 	model?: Model<any>;
 	extensionsResult?: LoadExtensionsResult;
+	resourceLoader?: ResourceLoader;
 }): Promise<{
 	runtimeHost: AgentSessionRuntime;
 	cleanup: () => Promise<void>;
@@ -139,7 +142,8 @@ async function createRuntimeHost(options: {
 		settingsManager,
 		cwd: tempDir,
 		modelRuntime: getModelRuntime(modelRegistry),
-		resourceLoader: createTestResourceLoader({ extensionsResult: options.extensionsResult }),
+		resourceLoader:
+			options.resourceLoader ?? createTestResourceLoader({ extensionsResult: options.extensionsResult }),
 	});
 
 	const runtimeHost = {
@@ -244,6 +248,114 @@ describe("RPC prompt response semantics", () => {
 					success: true,
 					data: { disposition: "started" },
 				});
+			});
+		} finally {
+			await cleanup();
+		}
+	});
+
+	it("filters whitespace-named and model-only skills from get_commands", async () => {
+		const makeSkill = (name: string, userInvocable = true) => {
+			const filePath = `/skills/${name}/SKILL.md`;
+			return {
+				name,
+				description: `${name} description`,
+				filePath,
+				baseDir: `/skills/${name}`,
+				disableModelInvocation: false,
+				userInvocable,
+				sourceInfo: createSyntheticSourceInfo(filePath, {
+					source: "local",
+					scope: "project",
+					origin: "top-level",
+					baseDir: `/skills/${name}`,
+				}),
+			};
+		};
+		const resourceLoader: ResourceLoader = {
+			...createTestResourceLoader(),
+			getSkills: () => ({
+				skills: [makeSkill("regular"), makeSkill("two words"), makeSkill("model-only", false)],
+				diagnostics: [],
+			}),
+		};
+		const { lineHandler, cleanup } = await startRpcMode({ withAuth: false, responseDelayMs: 0, resourceLoader });
+
+		try {
+			lineHandler(JSON.stringify({ id: "commands-1", type: "get_commands" }));
+			await vi.waitFor(() => {
+				const response = parseOutputLines(rpcIo.outputLines).find(
+					(record) => record.id === "commands-1" && record.type === "response",
+				);
+				expect(response?.success).toBe(true);
+				const data = response?.data;
+				const commands =
+					data !== null && typeof data === "object" && "commands" in data && Array.isArray(data.commands)
+						? data.commands
+						: [];
+				const names = commands.map((command: unknown) =>
+					command !== null && typeof command === "object" && "name" in command && typeof command.name === "string"
+						? command.name
+						: "",
+				);
+				expect(names).toContain("skill:regular");
+				expect(names).not.toContain("skill:two words");
+				expect(names).not.toContain("skill:model-only");
+			});
+		} finally {
+			await cleanup();
+		}
+	});
+
+	it("omits skill commands from get_commands when enableSkillCommands is disabled", async () => {
+		const filePath = "/skills/regular/SKILL.md";
+		const resourceLoader: ResourceLoader = {
+			...createTestResourceLoader(),
+			getSkills: () => ({
+				skills: [
+					{
+						name: "regular",
+						description: "regular description",
+						filePath,
+						baseDir: "/skills/regular",
+						disableModelInvocation: false,
+						userInvocable: true,
+						sourceInfo: createSyntheticSourceInfo(filePath, {
+							source: "local",
+							scope: "project",
+							origin: "top-level",
+							baseDir: "/skills/regular",
+						}),
+					},
+				],
+				diagnostics: [],
+			}),
+		};
+		const { lineHandler, runtimeHost, cleanup } = await startRpcMode({
+			withAuth: false,
+			responseDelayMs: 0,
+			resourceLoader,
+		});
+		runtimeHost.session.settingsManager.setEnableSkillCommands(false);
+
+		try {
+			lineHandler(JSON.stringify({ id: "commands-2", type: "get_commands" }));
+			await vi.waitFor(() => {
+				const response = parseOutputLines(rpcIo.outputLines).find(
+					(record) => record.id === "commands-2" && record.type === "response",
+				);
+				expect(response?.success).toBe(true);
+				const data = response?.data;
+				const commands =
+					data !== null && typeof data === "object" && "commands" in data && Array.isArray(data.commands)
+						? data.commands
+						: [];
+				const names = commands.map((command: unknown) =>
+					command !== null && typeof command === "object" && "name" in command && typeof command.name === "string"
+						? command.name
+						: "",
+				);
+				expect(names.some((name) => name.startsWith("skill:"))).toBe(false);
 			});
 		} finally {
 			await cleanup();

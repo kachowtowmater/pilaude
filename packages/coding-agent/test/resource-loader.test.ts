@@ -787,6 +787,7 @@ Extra prompt content`,
 		});
 
 		it("should load extension resources returned as file URLs", async () => {
+			vi.stubEnv("HOME", tempDir);
 			const extraSkillDir = join(tempDir, "extra skills", "file-url-skill");
 			mkdirSync(extraSkillDir, { recursive: true });
 			const skillPath = join(extraSkillDir, "SKILL.md");
@@ -980,6 +981,7 @@ Content`,
 				baseDir: "/fake",
 				sourceInfo: createSyntheticSourceInfo("/fake/path", { source: "custom" }),
 				disableModelInvocation: false,
+				userInvocable: true,
 			};
 			const loader = new DefaultResourceLoader({
 				cwd,

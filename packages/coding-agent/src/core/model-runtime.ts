@@ -1118,4 +1118,20 @@ export class ModelRuntime implements Models {
 		const model = this.models.getModel(providerId, modelId);
 		return model && !isVirtualModel(model) ? model : undefined;
 	}
+
+	/**
+	 * Whether a child started with `--no-extensions` can resolve this model from built-in providers
+	 * and models.json. Extension-registered providers and virtual models are not static.
+	 */
+	isStaticModel(providerId: string, modelId: string): boolean {
+		const base = this.builtins.get(providerId);
+		const config = this.config.getProvider(providerId);
+		if (!base && !config) return false;
+		try {
+			const provider = composeModelProvider(providerId, base, this.config, undefined);
+			return provider.getModels().some((model) => model.id === modelId && !isVirtualModel(model));
+		} catch {
+			return false;
+		}
+	}
 }
